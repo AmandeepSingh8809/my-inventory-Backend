@@ -32,8 +32,28 @@ const createNewShop = async (req, res) => {
     res.status(500).json({ error: "Server error while creating store" });
   }
 };
+const getOwnedShops = async (req, res) => {
+  try {
+    const userId = req.user.id;
 
+    const shops = await ShopModel.getOwnedShops(userId);
+
+    res.status(200).json({
+      success: true,
+      shops,
+    });
+
+  } catch (error) {
+    console.error("Fetch owned shops error:", error);
+
+    res.status(500).json({
+      success: false,
+      error: "Failed to fetch your shops",
+    });
+  }
+};
 module.exports = { 
   getMyShops, 
-  createNewShop 
+  createNewShop,
+  getOwnedShops, 
 };

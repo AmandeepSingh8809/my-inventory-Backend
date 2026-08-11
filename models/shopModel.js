@@ -32,7 +32,24 @@ const ShopModel = {
     `;
     const result = await pool.query(query, [shopCode, shopName, address, pincode, userId]);
     return result.rows[0];
-  }
+  },
+  getOwnedShops: async (userId) => {
+  const query = `
+    SELECT
+      id,
+      shop_code,
+      shop_name,
+      address,
+      pincode
+    FROM shops
+    WHERE owner_id = $1
+    ORDER BY shop_name ASC;
+  `;
+
+  const result = await pool.query(query, [userId]);
+
+  return result.rows;
+},
 };
 
 module.exports = ShopModel;

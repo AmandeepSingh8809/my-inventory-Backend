@@ -1,68 +1,140 @@
 const pool = require('../config/db');
+const bcrypt = require('bcrypt');
 const EmployeeModel = require('../models/employeeModel');
 
 const getShopEmployees = async (req, res) => {
   try {
-    const shopCode = req.headers['x-shop-code'];
-    if (!shopCode) return res.status(400).json({ error: "No active shop selected" });
+    const shopCode = req.user?.shopCode;
 
-    const shopResult = await pool.query('SELECT id FROM shops WHERE shop_code = $1', [shopCode]);
-    if (shopResult.rows.length === 0) return res.status(404).json({ error: "Shop not found" });
+    if (!shopCode) {
+      return res.status(400).json({
+        error: "No active shop selected"
+      });
+    }
 
-    const employees = await EmployeeModel.getEmployeesByShop(shopResult.rows[0].id);
+    const employees = await EmployeeModel.getEmployeesByShopCode(shopCode);
+
     res.status(200).json(employees);
+
   } catch (error) {
     console.error("Get employees error:", error);
-    res.status(500).json({ error: "Server error fetching employees" });
+
+    res.status(500).json({
+      error: "Server error fetching employees"
+    });
   }
 };
 
-// Create employee and assign to an ARRAY of shops
-const createEmployee = async (req, res) => {
-  try {
-    const { firstName, lastName, username, email, mobile, password, role, shopCodes } = req.body;
-    
-    // Fallback to the active shop header if they don't explicitly pass an array of codes
-    const activeShopCode = req.headers['x-shop-code']; 
-    const targetCodes = (shopCodes && shopCodes.length > 0) ? shopCodes : [activeShopCode];
 
-    if (!firstName || !username || !email || !password || !role || !targetCodes[0]) {
-      return res.status(400).json({ error: "Please fill out all required fields and select at least one shop." });
+const getEmployeeDetails = async (req, res) => {
+  try {
+    const employeeId = req.params.id;
+    const shopCode = req.user?.shopCode;
+
+    const employee =
+      await EmployeeModel.getEmployeeDetails(employeeId, shopCode);
+
+    if (!employee) {
+      return res.status(404).json({
+        error: "Employee not found"
+      });
     }
 
-    // 1. Convert all selected shop codes into real database shop IDs
-    const shopIds = [];
-    for (const code of targetCodes) {
-      const shopResult = await pool.query('SELECT id FROM shops WHERE shop_code = $1', [code]);
-      if (shopResult.rows.length > 0) {
-        shopIds.push(shopResult.rows[0].id);
+    res.status(200).json(employee);
+
+  } catch (error) {
+    console.error("Get employee details error:", error);
+
+    res.status(500).json({
+      error: "Failed to fetch employee"
+    });
+  }
+};
+
+
+const updateEmployee = async (req, res) => {
+  try {
+    const employeeId = req.params.id;
+
+    const {
+      firstName,
+      lastName,
+      email,
+      mobile,
+      password,
+      assignments
+    } = req.body;
+
+    /*
+      assignments example:
+
+      [
+        {
+          shopCode: "SHOP_BFF240",
+          role: "Salesman"
+        },
+        {
+          shopCode: "SHOP_ABC123",
+          role: "Stockist"
+        }
+      ]
+    */
+
+    if (!Array.isArray(assignments)) {
+      return res.status(400).json({
+        error: "assignments must be an array"
+      });
+    }
+
+    const allowedRoles = [
+      'Manager',
+      'Salesman',
+      'Stockist'
+    ];
+
+    for (const assignment of assignments) {
+      if (!assignment.shopCode || !assignment.role) {
+        return res.status(400).json({
+          error: "Each shop assignment requires shopCode and role"
+        });
+      }
+
+      if (!allowedRoles.includes(assignment.role)) {
+        return res.status(400).json({
+          error:
+            `Invalid shop role. Allowed roles: ${allowedRoles.join(", ")}`
+        });
       }
     }
 
-    if (shopIds.length === 0) {
-      return res.status(404).json({ error: "None of the provided shops were found in the database." });
-    }
+    const updatedEmployee =
+      await EmployeeModel.updateEmployee({
+        employeeId,
+        firstName,
+        lastName,
+        email,
+        mobile,
+        password,
+        assignments
+      });
 
-    // 2. Create the user and assign them to ONLY those 3 out of 5 shops
-    const newEmployee = await EmployeeModel.createAndAssignEmployee(
-      firstName, lastName, username.trim().toLowerCase(), email.trim().toLowerCase(), 
-      mobile, password, role, shopIds
-    );
-
-    res.status(201).json({
-      message: `Employee ${newEmployee.username} created and assigned to ${shopIds.length} shop(s) successfully!`,
-      employee: newEmployee
+    res.status(200).json({
+      message: "Employee updated successfully",
+      employee: updatedEmployee
     });
+
   } catch (error) {
-    console.error("Create employee error:", error);
-    if (error.code === '23505') {
-      return res.status(400).json({ error: "Username or email is already taken." });
-    }
-    res.status(500).json({ error: "Server error while creating employee" });
+    console.error("Update employee error:", error);
+
+    res.status(500).json({
+      error: "Failed to update employee"
+    });
   }
 };
 
+
 module.exports = {
   getShopEmployees,
-  createEmployee
+  getEmployeeDetails,
+  updateEmployee
 };

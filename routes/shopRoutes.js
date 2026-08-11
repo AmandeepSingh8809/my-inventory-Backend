@@ -4,7 +4,7 @@ const verifyToken = require('../middleware/authMiddleware');
 const { requireGlobalRole } = require('../middleware/authorize'); 
 const { GLOBAL_ROLES } = require('../config/permissions'); 
 
-const { getMyShops, createNewShop } = require('../controllers/shopController');
+const { getMyShops, createNewShop,getOwnedShops  } = require('../controllers/shopController');
 
 // 1. ALL authenticated users need to see their shops to load the app.
 // No extra permission needed beyond being logged in.
@@ -20,6 +20,12 @@ router.post(
   verifyToken, 
   requireGlobalRole([GLOBAL_ROLES.OWNER, GLOBAL_ROLES.ADMIN]), 
   createNewShop
+);
+router.get(
+  "/my-owned-shops",
+  verifyToken,
+  requireGlobalRole([GLOBAL_ROLES.OWNER, GLOBAL_ROLES.ADMIN]),
+  getOwnedShops
 );
 
 module.exports = router;

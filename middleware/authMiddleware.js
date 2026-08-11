@@ -1,25 +1,98 @@
 const jwt = require("jsonwebtoken");
+const pool = require("../config/db.js");
 
-const verifyToken = (req, res, next) => {
-  const token = req.headers["authorization"]?.split(" ")[1];
+const verifyToken = async (req, res, next) => {
+  try {
+    const authHeader = req.headers["authorization"];
 
-  if (!token) return res.status(403).json({ error: "No token provided" });
+    if (!authHeader) {
+      return res.status(403).json({
+        error: "No token provided"
+      });
+    }
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
-    if (err) return res.status(401).json({ error: "Unauthorized" });
+    const token = authHeader.split(" ")[1];
 
-    req.user = decoded; // Contains user ID, etc.
+    if (!token) {
+      return res.status(403).json({
+        error: "Invalid authorization header"
+      });
+    }
 
-    // 🚨 NEW: Look for the active shop code sent by the frontend header
+    // Verify JWT
+    const decoded = jwt.verify(
+      token,
+      process.env.JWT_SECRET || "super_secret_inventory_key"
+    );
+
+    // Put decoded user into request
+    req.user = decoded;
+
+    console.log("Authenticated user:", decoded);
+
+    // -----------------------------------------
+    // ACTIVE SHOP CHECK
+    // -----------------------------------------
+
     const activeShopCode = req.headers["x-shop-code"];
-    
+
     if (activeShopCode) {
-       // If the frontend sent a specific shop, use that!
-       req.user.shopCode = activeShopCode; 
+
+      const result = await pool.query(
+        `
+        SELECT s.id, s.shop_code
+        FROM shops s
+        LEFT JOIN user_shops us
+          ON us.shop_id = s.id
+          AND us.user_id = $1
+        WHERE s.shop_code = $2
+          AND (
+            s.owner_id = $1
+            OR us.user_id = $1
+          )
+        `,
+        [
+          decoded.id,
+          activeShopCode
+        ]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(403).json({
+          error: "You do not have access to this shop."
+        });
+      }
+
+      // Shop has been verified
+      req.user.shopCode = activeShopCode;
+
+      console.log(
+        `User ${decoded.id} authenticated for shop ${activeShopCode}`
+      );
     }
 
     next();
-  });
+
+  } catch (error) {
+
+    console.error("Authentication error:", error);
+
+    if (error.name === "JsonWebTokenError") {
+      return res.status(401).json({
+        error: "Unauthorized - Invalid token"
+      });
+    }
+
+    if (error.name === "TokenExpiredError") {
+      return res.status(401).json({
+        error: "Unauthorized - Token expired"
+      });
+    }
+
+    return res.status(500).json({
+      error: "Authentication server error"
+    });
+  }
 };
 
 module.exports = verifyToken;

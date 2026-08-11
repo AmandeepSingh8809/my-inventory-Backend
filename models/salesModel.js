@@ -54,23 +54,27 @@ const recordBulkSale = async ({
         throw new Error(`Insufficient batch stock (FIFO) for one of the items. Did you sell more than you purchased?`);
       }
 
-      // 2. Deduct stock safely from the main product table
+   // 2. Deduct stock safely from the main product table
       const updateResult = await client.query(
+        // 🔥 FIX: Return the 'price' so we can calculate revenue server-side
         `UPDATE product 
          SET quantity = quantity - $2 
          WHERE id = $1 AND quantity >= $2 AND shop_code = $3 
-         RETURNING name;`, 
-        [productId, quantity, shopCode],
+         RETURNING name, price;`, 
+        [productId, quantity, shopCode]
       );
 
       if (updateResult.rows.length === 0) {
         throw new Error(`Insufficient total stock for one of the items in the cart.`);
       }
 
+      // 🔥 FIX: Recompute financials server-side. Never trust the frontend's price.
+      const trueUnitPrice = parseFloat(updateResult.rows[0].price);
+      const trueTotalAmount = trueUnitPrice * parseFloat(quantity);
+
       // 3. Record this specific item in the sale table
       const saleId = crypto.randomUUID();
       const saleResult = await client.query(
-        // 🔥 NEW: Added user_id to the INSERT query and $10 to VALUES
         `INSERT INTO sale (id, product_id, quantity, unit_price, total_amount, payment_method, customer_info, total_cost, shop_code, user_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) 
          RETURNING *;`,
@@ -78,14 +82,14 @@ const recordBulkSale = async ({
           saleId,
           productId,
           quantity,
-          unitPrice,
-          totalAmount,
+          trueUnitPrice,             // 🔥 Uses DB price
+          trueTotalAmount,           // 🔥 Uses server-calculated total
           paymentMethod,
           customerInfo,
           totalFifoCostForThisItem,
           shopCode,
-          userId // 🔥 NEW: Save the salesman's ID
-        ],
+          userId 
+        ]
       );
 
       completedSales.push(saleResult.rows[0]);

@@ -24,20 +24,18 @@ const upload = multer({ storage });
 router.get(
   "/allProduct",
   verifyToken,
-  requireAnyShopPermission(['manage_inventory', 'create_sale', 'view_inventory']),
+  requireShopPermission("view_inventory"),
   productController.fetchAllProducts
 );
 
-// 3. SEARCH PRODUCTS: Same as viewing, everyone working the shop needs to search.
 router.get(
   "/search",
   verifyToken,
-  requireAnyShopPermission(['manage_inventory', 'create_sale', 'view_inventory']),
+  requireShopPermission("view_inventory"),
   productController.searchProducts
 );
 
-// 4. ADD PRODUCTS: Strictly locked down to roles that handle stock (Managers and Stockists).
-// Notice how `upload.single('image')` stays right before the controller!
+
 router.post(
   "/addProduct",
   verifyToken,

@@ -1,23 +1,33 @@
-const express = require('express');
-const router = express.Router();
-const verifyToken = require('../middleware/authMiddleware');
-const { requireShopPermission } = require('../middleware/authorize'); 
-const { getShopEmployees, createEmployee } = require('../controllers/employeeController');
+const express = require("express");
 
-// 2. Lock down the GET route
+const router = express.Router();
+
+const employeeController = require("../controllers/employeeController");
+const verifyToken = require("../middleware/authMiddleware");
+const { requireShopPermission } = require("../middleware/authorize");
+
+// Get employees for active shop
 router.get(
-  '/employees', 
-  verifyToken, 
-  requireShopPermission('manage_employees'), 
-  getShopEmployees
+  "/employees",
+  verifyToken,
+  requireShopPermission("manage_employees"),
+  employeeController.getShopEmployees
 );
 
-// 3. Lock down the POST route
-router.post(
-  '/employees/create', 
-  verifyToken, 
-  requireShopPermission('manage_employees'), 
-  createEmployee
+// Get one employee
+router.get(
+  "/employees/:id",
+  verifyToken,
+  requireShopPermission("manage_employees"),
+  employeeController.getEmployeeDetails
+);
+
+// Update employee
+router.put(
+  "/employees/:id",
+  verifyToken,
+  requireShopPermission("manage_employees"),
+  employeeController.updateEmployee
 );
 
 module.exports = router;

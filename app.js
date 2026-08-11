@@ -20,7 +20,12 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-shop-code'] 
 }));
-
+app.get('/health', (req, res) => {
+  res.json({
+    success: true,
+    message: 'Server is reachable',
+  });
+});
 app.use(bodyParser.json()); 
 app.use('/uploads', express.static(path.join(__dirname,'uploads')));
 

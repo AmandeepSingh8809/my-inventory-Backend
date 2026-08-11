@@ -3,14 +3,16 @@ const productModel = require('../models/productModel.js');
 
 const fetchAllProducts = async (req, res) => {
   try {
-    // 🚨 UPGRADED: Grab the shopCode from the verified JWT token
     const shopCode = req.user?.shopCode;
+    
+    // 🔥 FIX: Extract limit and offset from query for actual pagination
+    const limit = parseInt(req.query.limit) || 20;
+    const offset = parseInt(req.query.offset) || 0;
 
-    // 🚨 UPGRADED: Pass shopCode as the first parameter to the model
-    const products = await productModel.fetchAllProduct(shopCode, 20, 0);
+    const products = await productModel.fetchAllProduct(shopCode, limit, offset);
     res.json(products);
   } catch (error) {
-    console.error("Error in fetchAllProducts controller:", error);
+    console.error("Error in fetchAllProducts:", error);
     res.status(500).json({ error: "Failed to fetch products" });
   }
 };
@@ -21,74 +23,91 @@ const addProduct = async (req, res) => {
     const userId = req.user?.id || req.user?.userId;
 
     if (!shopCode) {
-      return res.status(400).json({ error: "No shop specified in token." });
-    }
-
-    // 🔥 STRICT OWNERSHIP & EXISTENCE CHECK:
-    // Ensures the shop exists AND the user is explicitly authorized to manage it.
-   // 🔥 Corrected query matching your exact schema foreign keys
-    const shopCheck = await pool.query(
-      `SELECT s.shop_code 
-       FROM shops s
-       JOIN user_shops us ON s.id = us.shop_id
-       WHERE s.shop_code = $1 AND us.user_id = $2`,
-      [shopCode, userId]
-    );
-
-    if (shopCheck.rows.length === 0) {
-      return res.status(403).json({ 
-        error: "Access Denied: You are not authorized to add products to this shop." 
+      return res.status(400).json({
+        error: "No active shop selected."
       });
     }
 
-    const { 
-      code, 
-      name, 
-      price, 
-      costPrice, 
-      quantity, 
-      unit_id, 
-      supplier, 
+    if (!userId) {
+      return res.status(401).json({
+        error: "User ID missing from token."
+      });
+    }
+
+    const {
+      code,
+      name,
+      price,
+      costPrice,
+      quantity,
+      unit_id,
+      supplier,
       invoiceNumber,
-      cartonCode,        
-      cartonMultiplier,
+      cartonCode,
+      cartonMultiplier
     } = req.body;
 
-    // 1. 🚨 Parse serials safely (FormData sends arrays as a JSON string)
+    // Validate required fields
+    if (!code || !name || !price || !quantity || !unit_id) {
+      return res.status(400).json({
+        error: "code, name, price, quantity and unit_id are required."
+      });
+    }
+
+    // Parse serials
     let serialsArray = [];
+
     if (req.body.serials) {
       try {
-        serialsArray = JSON.parse(req.body.serials);
-      } catch (e) {
-        console.warn("Could not parse serials, defaulting to empty array.");
+        serialsArray =
+          typeof req.body.serials === "string"
+            ? JSON.parse(req.body.serials)
+            : req.body.serials;
+
+        if (!Array.isArray(serialsArray)) {
+          serialsArray = [];
+        }
+      } catch (error) {
+        return res.status(400).json({
+          error: "Invalid serials format."
+        });
       }
     }
 
-    // 2. 🚨 Get the image path if a file was uploaded by Multer
-    const image_url = req.file ? `/uploads/${req.file.filename}` : null;
+    const image_url = req.file
+      ? `/uploads/${req.file.filename}`
+      : null;
 
-    // 3. Send parsed data + user_id to the model
     const newProduct = await productModel.addProduct({
-      code,
-      name,
-      price: parseFloat(price),
-      costPrice: costPrice ? parseFloat(costPrice) : 0,
-      quantity: parseFloat(quantity),
-      unit_id: parseInt(unit_id),
-      supplier,       
-      invoiceNumber,   
-      cartonCode,        
-      cartonMultiplier: cartonMultiplier ? parseInt(cartonMultiplier) : 1,
+      code: code.trim(),
+      name: name.trim(),
+      price: Number(price),
+      costPrice: costPrice ? Number(costPrice) : 0,
+      quantity: Number(quantity),
+      unit_id: Number(unit_id),
+      supplier: supplier || "Walk-in / Unknown",
+      invoiceNumber: invoiceNumber || null,
+      cartonCode: cartonCode || null,
+      cartonMultiplier: cartonMultiplier
+        ? Number(cartonMultiplier)
+        : 1,
       serials: serialsArray,
       image_url,
-      shop_code: shopCode, // 🚨 Securely mapped
-      user_id: userId      // 🔥 Track who added the product
+      shop_code: shopCode,
+      user_id: userId
     });
 
-    res.status(201).json(newProduct);
+    return res.status(201).json(newProduct);
+
   } catch (error) {
-    console.error("Error in addProduct controller:", error);
-    res.status(500).json({ error: "Failed to add product" });
+    console.error("ADD PRODUCT ERROR:", error);
+
+    return res.status(500).json({
+      error: "Failed to add product",
+      details: process.env.NODE_ENV === "development"
+        ? error.message
+        : undefined
+    });
   }
 };
 
