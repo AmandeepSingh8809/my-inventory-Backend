@@ -20,6 +20,27 @@ const ShopModel = {
     return result.rows;
   },
 
+  // managable shops 
+  getManageableShopCodes: async (userId) => {
+    const query = `
+      SELECT DISTINCT s.shop_code
+      FROM shops s
+      LEFT JOIN user_shops us
+        ON us.shop_id = s.id
+       AND us.user_id = $1
+      WHERE s.owner_id = $1
+         OR (
+           us.user_id = $1
+           AND us.role = 'Manager'
+         )
+      ORDER BY s.shop_code;
+    `;
+
+    const result = await pool.query(query, [userId]);
+
+    return result.rows.map(row => row.shop_code);
+  },
+
   // Create a new shop and assign the user as owner
   createShop: async (shopName, address, pincode, userId) => {
     const uniqueHash = crypto.randomBytes(3).toString('hex').toUpperCase();

@@ -11,21 +11,21 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
-    const token = authHeader.split(" ")[1];
+    const parts = authHeader.split(" ");
 
-    if (!token) {
+    if (parts.length !== 2 || parts[0] !== "Bearer") {
       return res.status(403).json({
         error: "Invalid authorization header"
       });
     }
 
-    // Verify JWT
+    const token = parts[1];
+
     const decoded = jwt.verify(
       token,
       process.env.JWT_SECRET || "super_secret_inventory_key"
     );
 
-    // Put decoded user into request
     req.user = decoded;
 
     console.log("Authenticated user:", decoded);
@@ -34,10 +34,19 @@ const verifyToken = async (req, res, next) => {
     // ACTIVE SHOP CHECK
     // -----------------------------------------
 
-    const activeShopCode = req.headers["x-shop-code"];
+    const rawShopCode = req.headers["x-shop-code"];
 
+    const activeShopCode =
+      rawShopCode &&
+      rawShopCode !== "null" &&
+      rawShopCode !== "undefined" &&
+      rawShopCode.trim() !== ""
+        ? rawShopCode.trim()
+        : null;
+
+    // Only perform shop validation when an actual
+    // shop code was supplied.
     if (activeShopCode) {
-
       const result = await pool.query(
         `
         SELECT s.id, s.shop_code
@@ -51,10 +60,7 @@ const verifyToken = async (req, res, next) => {
             OR us.user_id = $1
           )
         `,
-        [
-          decoded.id,
-          activeShopCode
-        ]
+        [decoded.id, activeShopCode]
       );
 
       if (result.rows.length === 0) {
@@ -63,7 +69,6 @@ const verifyToken = async (req, res, next) => {
         });
       }
 
-      // Shop has been verified
       req.user.shopCode = activeShopCode;
 
       console.log(
@@ -74,7 +79,6 @@ const verifyToken = async (req, res, next) => {
     next();
 
   } catch (error) {
-
     console.error("Authentication error:", error);
 
     if (error.name === "JsonWebTokenError") {

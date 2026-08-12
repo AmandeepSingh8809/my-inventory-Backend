@@ -1,7 +1,15 @@
 const pool = require("../config/db");
 const bcrypt = require("bcrypt");
 
+const {
+  SHOP_PERMISSIONS,
+} = require("../config/permissions");
+
 const EmployeeModel = {
+  // ============================================================
+  // GET EMPLOYEES FOR ACTIVE SHOP
+  // ============================================================
+
   getEmployeesByShopCode: async (shopCode) => {
     const query = `
       SELECT
@@ -28,6 +36,10 @@ const EmployeeModel = {
 
     return result.rows;
   },
+
+  // ============================================================
+  // GET EMPLOYEE DETAILS
+  // ============================================================
 
   getEmployeeDetails: async (employeeId, shopCode) => {
     const query = `
@@ -66,10 +78,17 @@ const EmployeeModel = {
       GROUP BY u.id;
     `;
 
-    const result = await pool.query(query, [employeeId, shopCode]);
+    const result = await pool.query(query, [
+      employeeId,
+      shopCode,
+    ]);
 
     return result.rows[0] || null;
   },
+
+  // ============================================================
+  // UPDATE EMPLOYEE
+  // ============================================================
 
   updateEmployee: async ({
     employeeId,
@@ -79,18 +98,227 @@ const EmployeeModel = {
     mobile,
     password,
     assignments,
+
+    // SECURITY CONTEXT
+    requesterId,
+    activeShopCode,
   }) => {
     const client = await pool.connect();
 
     try {
       await client.query("BEGIN");
 
-      // -------------------------
-      // Update user information
-      // -------------------------
+      // ========================================================
+      // 1. BASIC SECURITY VALIDATION
+      // ========================================================
+
+      if (!requesterId) {
+        const error = new Error(
+          "Requester identity is missing"
+        );
+
+        error.statusCode = 401;
+        throw error;
+      }
+
+      if (!activeShopCode) {
+        const error = new Error(
+          "Active shop is required"
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (!Array.isArray(assignments)) {
+        const error = new Error(
+          "Assignments must be an array"
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
+      // ========================================================
+      // 2. PREVENT DUPLICATE SHOP ASSIGNMENTS
+      // ========================================================
+
+      const requestedShopCodes = assignments.map(
+        (assignment) => assignment.shopCode
+      );
+
+      const uniqueShopCodes = [
+        ...new Set(requestedShopCodes),
+      ];
+
+      if (
+        uniqueShopCodes.length !==
+        requestedShopCodes.length
+      ) {
+        const error = new Error(
+          "Duplicate shop assignments are not allowed"
+        );
+
+        error.statusCode = 400;
+        throw error;
+      }
+
+      // ========================================================
+      // 3. VERIFY EMPLOYEE BELONGS TO ACTIVE SHOP
+      // ========================================================
+
+      const employeeShopResult = await client.query(
+        `
+        SELECT
+          us.shop_id,
+          s.shop_code
+        FROM user_shops us
+        JOIN shops s
+          ON s.id = us.shop_id
+        WHERE us.user_id = $1
+          AND s.shop_code = $2
+        LIMIT 1
+        `,
+        [
+          employeeId,
+          activeShopCode,
+        ]
+      );
+
+      if (employeeShopResult.rows.length === 0) {
+        const error = new Error(
+          "Employee does not belong to the active shop"
+        );
+
+        error.statusCode = 403;
+        throw error;
+      }
+
+      // ========================================================
+      // 4. FIND SHOP ROLES THAT HAVE manage_employees
+      // ========================================================
+
+      const manageableRoles = Object.entries(
+        SHOP_PERMISSIONS
+      )
+        .filter(
+          ([role, permissions]) =>
+            permissions.includes("manage_employees")
+        )
+        .map(([role]) => role);
+
+      // ========================================================
+      // 5. FIND ALL SHOPS REQUESTER CAN MANAGE
+      //
+      // Owner:
+      //     s.owner_id = requesterId
+      //
+      // Employee:
+      //     Their shop role contains manage_employees
+      // ========================================================
+
+      const manageableShopsResult =
+        await client.query(
+          `
+          SELECT DISTINCT
+            s.id,
+            s.shop_code
+          FROM shops s
+          LEFT JOIN user_shops us
+            ON us.shop_id = s.id
+           AND us.user_id = $1
+          WHERE
+            s.owner_id = $1
+            OR us.role = ANY($2::text[])
+          `,
+          [
+            requesterId,
+            manageableRoles,
+          ]
+        );
+
+      const manageableShops =
+        manageableShopsResult.rows;
+
+      const manageableShopCodes =
+        manageableShops.map(
+          (shop) => shop.shop_code
+        );
+
+      // ========================================================
+      // 6. VERIFY EVERY REQUESTED SHOP
+      // ========================================================
+
+      const unauthorizedShops =
+        uniqueShopCodes.filter(
+          (shopCode) =>
+            !manageableShopCodes.includes(shopCode)
+        );
+
+      if (unauthorizedShops.length > 0) {
+        const error = new Error(
+          `You do not have permission to manage these shops: ${unauthorizedShops.join(
+            ", "
+          )}`
+        );
+
+        error.statusCode = 403;
+        error.unauthorizedShops =
+          unauthorizedShops;
+
+        throw error;
+      }
+
+      // ========================================================
+      // 7. VERIFY ALL REQUESTED SHOP CODES EXIST
+      // ========================================================
+
+      if (uniqueShopCodes.length > 0) {
+        const shopExistenceResult =
+          await client.query(
+            `
+            SELECT shop_code
+            FROM shops
+            WHERE shop_code = ANY($1::text[])
+            `,
+            [uniqueShopCodes]
+          );
+
+        const existingShopCodes =
+          shopExistenceResult.rows.map(
+            (row) => row.shop_code
+          );
+
+        const missingShops =
+          uniqueShopCodes.filter(
+            (shopCode) =>
+              !existingShopCodes.includes(shopCode)
+          );
+
+        if (missingShops.length > 0) {
+          const error = new Error(
+            `These shops do not exist: ${missingShops.join(
+              ", "
+            )}`
+          );
+
+          error.statusCode = 400;
+          error.missingShops = missingShops;
+
+          throw error;
+        }
+      }
+
+      // ========================================================
+      // 8. UPDATE USER INFORMATION
+      // ========================================================
 
       if (password && password.trim()) {
-        const hashedPassword = await bcrypt.hash(password.trim(), 10);
+        const hashedPassword =
+          await bcrypt.hash(
+            password.trim(),
+            10
+          );
 
         await client.query(
           `
@@ -103,7 +331,14 @@ const EmployeeModel = {
             password = $5
           WHERE id = $6
           `,
-          [firstName, lastName, email, mobile, hashedPassword, employeeId],
+          [
+            firstName,
+            lastName,
+            email,
+            mobile,
+            hashedPassword,
+            employeeId,
+          ]
         );
       } else {
         await client.query(
@@ -116,54 +351,105 @@ const EmployeeModel = {
             mobile = $4
           WHERE id = $5
           `,
-          [firstName, lastName, email, mobile, employeeId],
+          [
+            firstName,
+            lastName,
+            email,
+            mobile,
+            employeeId,
+          ]
         );
       }
 
-      // -------------------------
-      // Remove existing shop access
-      // -------------------------
+      // ========================================================
+      // 9. REMOVE EXISTING ACCESS ONLY FROM SHOPS
+      //    REQUESTER IS ALLOWED TO MANAGE
+      //
+      // IMPORTANT:
+      //
+      // We DO NOT do:
+      //
+      // DELETE FROM user_shops
+      // WHERE user_id = $1
+      //
+      // because that could remove access from shops
+      // the requester does not control.
+      // ========================================================
 
-      await client.query(
-        `
-        DELETE FROM user_shops
-        WHERE user_id = $1
-        `,
-        [employeeId],
-      );
-
-      // -------------------------
-      // Add new shop access
-      // -------------------------
-
-      for (const assignment of assignments) {
-        const shopResult = await client.query(
-          `
-          SELECT id
-          FROM shops
-          WHERE shop_code = $1
-          `,
-          [assignment.shopCode],
+      const manageableShopIds =
+        manageableShops.map(
+          (shop) => shop.id
         );
 
-        if (shopResult.rows.length === 0) {
-          throw new Error(`Shop ${assignment.shopCode} does not exist`);
+      if (manageableShopIds.length > 0) {
+        await client.query(
+          `
+          DELETE FROM user_shops
+          WHERE user_id = $1
+            AND shop_id = ANY($2::uuid[])
+          `,
+          [
+            employeeId,
+            manageableShopIds,
+          ]
+        );
+      }
+
+      // ========================================================
+      // 10. ADD NEW SHOP ASSIGNMENTS
+      // ========================================================
+
+      for (const assignment of assignments) {
+        const shopResult =
+          await client.query(
+            `
+            SELECT id
+            FROM shops
+            WHERE shop_code = $1
+            `,
+            [assignment.shopCode]
+          );
+
+        if (
+          shopResult.rows.length === 0
+        ) {
+          const error = new Error(
+            `Shop ${assignment.shopCode} does not exist`
+          );
+
+          error.statusCode = 400;
+
+          throw error;
         }
 
-        const shopId = shopResult.rows[0].id;
+        const shopId =
+          shopResult.rows[0].id;
 
         await client.query(
           `
           INSERT INTO user_shops
-            (user_id, shop_id, role)
+            (
+              user_id,
+              shop_id,
+              role
+            )
           VALUES
             ($1, $2, $3)
           ON CONFLICT (user_id, shop_id)
-          DO UPDATE SET role = EXCLUDED.role
+          DO UPDATE SET
+            role = EXCLUDED.role
           `,
-          [employeeId, shopId, assignment.role],
+          [
+            employeeId,
+            shopId,
+            assignment.role,
+          ]
         );
       }
+
+      // ========================================================
+      // 11. COMMIT
+      // ========================================================
 
       await client.query("COMMIT");
 
@@ -175,6 +461,7 @@ const EmployeeModel = {
         mobile,
         assignments,
       };
+
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
