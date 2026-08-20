@@ -157,8 +157,117 @@ const addProduct = async ({
   }
 };
 
+
+// UPDATE PRODUCT (Used by EditItemScreen)
+
+
+const updateProduct = async ({
+  productId,
+  shopCode,
+  userId, // 👈 Added userId for logging
+  code,
+  name,
+  price,
+  costPrice,
+  quantity, // This is the new TOTAL absolute quantity
+  unit_id,
+  cartonCode,
+  cartonMultiplier,
+  image_url,
+  supplier, // 👈 Added for purchase log
+  invoiceNumber, // 👈 Added for purchase log
+  newSerials = []
+}) => {
+  const client = await pool.connect();
+  const cleanCartonCode = cartonCode && cartonCode.trim() !== '' ? cartonCode.trim() : null;
+  const cleanMultiplier = cartonMultiplier ? parseInt(cartonMultiplier) : 1;
+
+  try {
+    await client.query('BEGIN');
+
+    // 1. Fetch current product state to calculate stock difference
+    const currentRes = await client.query(
+      `SELECT quantity FROM product WHERE id = $1 AND shop_code = $2`, 
+      [productId, shopCode]
+    );
+
+    if (currentRes.rows.length === 0) {
+      throw new Error("Product not found or unauthorized.");
+    }
+
+    const oldQuantity = currentRes.rows[0].quantity;
+    const stockAdded = quantity - oldQuantity; // Math: New Total - Old Total
+
+    // 2. Build and execute the dynamic update query
+    let updateQuery = `
+      UPDATE product 
+      SET code = $1, name = $2, price = $3, "costPrice" = $4, quantity = $5, 
+          unit_id = $6, carton_code = $7, carton_multiplier = $8
+    `;
+    let params = [code, name, price, costPrice || 0, quantity, unit_id, cleanCartonCode, cleanMultiplier];
+    let paramIdx = 9;
+
+    if (image_url) {
+      updateQuery += `, image_url = $${paramIdx}`;
+      params.push(image_url);
+      paramIdx++;
+    }
+
+    updateQuery += ` WHERE id = $${paramIdx} AND shop_code = $${paramIdx + 1} RETURNING *;`;
+    params.push(productId, shopCode);
+
+    const updateResult = await client.query(updateQuery, params);
+    const updatedProduct = updateResult.rows[0];
+
+    // 3. Insert any newly scanned serial numbers
+    if (newSerials && Array.isArray(newSerials) && newSerials.length > 0) {
+      for (const serial of newSerials) {
+        if (serial && serial.trim() !== '') {
+          await client.query(
+            `INSERT INTO product_serial (product_id, serial_number, status, shop_code) 
+             VALUES ($1, $2, 'IN_STOCK', $3) 
+             ON CONFLICT (serial_number) DO NOTHING;`,
+            [updatedProduct.id, serial.trim(), shopCode]
+          );
+        }
+      }
+    }
+
+    // 4. 📝 LOG THE RESTOCK TO PURCHASE HISTORY
+    // If the new quantity is higher than the old quantity, log the addition!
+    if (stockAdded > 0) {
+      const totalCost = stockAdded * (costPrice || 0);
+      await client.query(
+        `INSERT INTO purchase (product_id, quantity, remaining_qty, unit_cost, total_cost, supplier, invoice_number, shop_code, user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);`,
+        [
+          updatedProduct.id, 
+          stockAdded, 
+          stockAdded, 
+          costPrice || 0, 
+          totalCost, 
+          supplier || "Walk-in / Unknown", 
+          invoiceNumber || null, 
+          shopCode, 
+          userId
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    return updatedProduct;
+
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
 module.exports = {
   fetchAllProduct,
   addProduct,
   searchProducts,
+  updateProduct, // 👈 Export the new function
 };

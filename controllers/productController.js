@@ -127,8 +127,63 @@ const searchProducts = async (req, res) => {
   }
 };
 
+// NEW: UPDATE PRODUCT (For the Edit Item Screen)
+
+
+const updateProduct = async (req, res) => {
+  try {
+    const productId = req.params.id;
+    const shopCode = req.user?.shopCode; 
+    const userId = req.user?.id || req.user?.userId; // 👈 Grab who is making the edit
+
+    if (!shopCode) {
+      return res.status(400).json({ error: "No active shop specified." });
+    }
+
+    const {
+      code, name, price, costPrice, quantity, unit_id,
+      cartonCode, cartonMultiplier, newSerials,
+      supplier, invoiceNumber // 👈 Grab purchase details from frontend
+    } = req.body;
+
+    let image_url = null;
+    if (req.file) {
+      image_url = `/uploads/${req.file.filename}`;
+    }
+
+    const updatedProduct = await productModel.updateProduct({
+      productId,
+      shopCode,
+      userId, // 👈 Pass to model for logging
+      code,
+      name,
+      price: Number(price),
+      costPrice: costPrice ? Number(costPrice) : 0,
+      quantity: Number(quantity),
+      unit_id: Number(unit_id),
+      cartonCode,
+      cartonMultiplier: cartonMultiplier ? Number(cartonMultiplier) : 1,
+      image_url,
+      supplier: supplier ? supplier.trim() : null, // 👈 Pass to model
+      invoiceNumber: invoiceNumber ? invoiceNumber.trim() : null, // 👈 Pass to model
+      newSerials: newSerials ? JSON.parse(newSerials) : []
+    });
+
+    return res.status(200).json({ 
+      message: "Product updated and stock logged successfully!", 
+      product: updatedProduct 
+    });
+  } catch (error) {
+    console.error("Update Product Error:", error);
+    return res.status(500).json({ 
+      error: error.message || "Failed to update product." 
+    });
+  }
+};
+
 module.exports = {
   fetchAllProducts,
   addProduct,
   searchProducts,
+  updateProduct, // 👈 Exported here!
 };

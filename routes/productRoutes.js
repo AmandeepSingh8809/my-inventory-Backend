@@ -44,4 +44,13 @@ router.post(
   productController.addProduct
 );
 
+router.put(
+  '/product/:id',
+  verifyToken,
+  upload.single('image'),
+  requireShopPermission('manage_inventory'),
+  productController.updateProduct
+);
+
+
 module.exports = router;
