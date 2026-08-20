@@ -87,6 +87,90 @@ const EmployeeModel = {
   },
 
   // ============================================================
+  // ADD EMPLOYEE
+  // ============================================================
+
+  addEmployee: async ({
+    firstName,
+    lastName,
+    username, // optional from frontend, falls back to mobile
+    email,
+    mobile,
+    password,
+    assignments, // Array of { shopCode, role }
+    requesterId,
+    activeShopCode,
+  }) => {
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      // 1. Generate username if not provided (DB requires it to be NOT NULL and UNIQUE)
+      const finalUsername = username ? username.trim().toLowerCase() : mobile.trim();
+
+      // 2. Hash the password
+      const hashedPassword = await bcrypt.hash(password, 10);
+
+      // 3. Insert into the `users` table
+      const userResult = await client.query(
+        `
+        INSERT INTO users 
+          (first_name, last_name, username, email, mobile, password, user_role)
+        VALUES 
+          ($1, $2, $3, $4, $5, $6, 'user'::user_role_type)
+        RETURNING id, first_name, last_name, username, email, mobile
+        `,
+        [
+          firstName,
+          lastName,
+          finalUsername,
+          email || null, // Handle empty strings as proper nulls
+          mobile,
+          hashedPassword,
+        ]
+      );
+
+      const newUser = userResult.rows[0];
+
+      // 4. Assign the user to the requested shops in `user_shops`
+      for (const assignment of assignments) {
+        // Find the shop's UUID using the shop_code provided by the frontend
+        const shopResult = await client.query(
+          `SELECT id FROM shops WHERE shop_code = $1 LIMIT 1`,
+          [assignment.shopCode]
+        );
+
+        if (shopResult.rows.length === 0) {
+          const error = new Error(`Shop with code ${assignment.shopCode} does not exist.`);
+          error.statusCode = 404;
+          throw error;
+        }
+
+        const shopId = shopResult.rows[0].id;
+
+        // Insert into the junction table
+        await client.query(
+          `
+          INSERT INTO user_shops (user_id, shop_id, role)
+          VALUES ($1, $2, $3)
+          `,
+          [newUser.id, shopId, assignment.role]
+        );
+      }
+
+      await client.query("COMMIT");
+      return newUser;
+
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+
+  // ============================================================
   // UPDATE EMPLOYEE
   // ============================================================
 
@@ -364,16 +448,6 @@ const EmployeeModel = {
       // ========================================================
       // 9. REMOVE EXISTING ACCESS ONLY FROM SHOPS
       //    REQUESTER IS ALLOWED TO MANAGE
-      //
-      // IMPORTANT:
-      //
-      // We DO NOT do:
-      //
-      // DELETE FROM user_shops
-      // WHERE user_id = $1
-      //
-      // because that could remove access from shops
-      // the requester does not control.
       // ========================================================
 
       const manageableShopIds =
