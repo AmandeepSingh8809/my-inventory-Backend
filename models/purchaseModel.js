@@ -1,55 +1,34 @@
+// models/purchaseModel.js
 const pool = require("../config/db.js");
+const { buildDateClause, buildSearchClause } = require("../utils/historyQuery.js");
 
-// 🚨 UPGRADED: Added shopCode as the first parameter
-const getPurchaseHistory = async (shopCode, filter, search, startDate, endDate) => {
-  // Join product so we know WHAT was purchased
+const getPurchaseHistory = async ({
+  shopCode,
+  filter = null,
+  search = null,
+  startDate = null,
+  endDate = null,
+  limit = 100,
+  offset = 0,
+}) => {
+  const params = [shopCode];
+
+  // Always locked to one shop, on both the purchase and the product side.
   let sql = `
-    SELECT 
-      pr.*, 
+    SELECT
+      pr.*,
       p.name AS product_name,
       p.code AS product_code
     FROM purchase pr
-    LEFT JOIN product p ON pr.product_id = p.id
-    WHERE pr.shop_code = $1 -- 🚨 Locked strictly to their shop
+    LEFT JOIN product p ON p.id = pr.product_id AND p.shop_code = pr.shop_code
+    WHERE pr.shop_code = $1
   `;
-  
-  // 🚨 UPGRADED: Initialize with shopCode, next dynamic param is $2
-  const params = [shopCode];
-  let paramIdx = 2;
 
-  // 1. DATE FILTERS (Assuming your timestamp column is 'created_at')
-  if (filter === 'Today') {
-    sql += ` AND DATE(pr.created_at AT TIME ZONE 'Asia/Kolkata') = DATE(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')`;
-  } else if (filter === '1 Week') {
-    sql += ` AND pr.created_at >= CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata' - INTERVAL '7 days'`;
-  } else if (filter === '1 Month') {
-    sql += ` AND pr.created_at >= CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata' - INTERVAL '1 month'`;
-  } else if (filter === '6 Months') {
-    sql += ` AND pr.created_at >= CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata' - INTERVAL '6 months'`;
-  } else if (filter === '1 Year') {
-    sql += ` AND pr.created_at >= CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata' - INTERVAL '1 year'`;
-  } else if (filter === 'Custom' && startDate && endDate) {
-    // 🚨 UPGRADED: Uses dynamic indexes
-    sql += ` AND DATE(pr.created_at AT TIME ZONE 'Asia/Kolkata') >= $${paramIdx} 
-             AND DATE(pr.created_at AT TIME ZONE 'Asia/Kolkata') <= $${paramIdx + 1}`;
-    params.push(startDate, endDate);
-    paramIdx += 2;
-  }
+  sql += buildDateClause("pr.created_at", filter, startDate, endDate, params);
+  sql += buildSearchClause(["pr.supplier", "p.name", "p.code::text"], search, params);
 
-  // 2. KEYWORD SEARCH
-  if (search) {
-    const cleanSearch = search.trim();
-    sql += ` AND (
-      pr.supplier ILIKE $${paramIdx} OR 
-      p.name ILIKE $${paramIdx} OR 
-      p.code::text ILIKE $${paramIdx}
-    )`;
-    params.push(`%${cleanSearch}%`);
-    paramIdx++;
-  }
-
-  // Sort newest first
-  sql += ` ORDER BY pr.created_at DESC LIMIT 100;`;
+  params.push(limit, offset);
+  sql += ` ORDER BY pr.created_at DESC, pr.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
   const result = await pool.query(sql, params);
   return result.rows;

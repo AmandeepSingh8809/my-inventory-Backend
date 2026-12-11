@@ -1,40 +1,50 @@
-const GLOBAL_ROLES = {
-  OWNER: "owner",
-  STAFF: "staff",
-};
+// config/permissions.js
 
-const SHOP_ROLES = {
-  MANAGER: "Manager",
-  SALESMAN: "Salesman",
-  STOCKIST: "Stockist",
+const GLOBAL_ROLES = {
+  OWNER: 'owner', // check whether your DB/JWT uses 'owner' or 'OWNER'
+  ADMIN: 'admin', // check whether your DB/JWT uses 'admin' or 'ADMIN'
 };
 
 const SHOP_PERMISSIONS = {
-  [SHOP_ROLES.MANAGER]: [
-    "view_financials",
-    "view_reports",
-    "manage_inventory",
+  Manager: [
     "manage_employees",
-    "create_sale",
-    "view_sales",
-    "view_inventory",
-    "edit_shop_settings",
-  ],
 
-  [SHOP_ROLES.SALESMAN]: [
+    // sales
     "create_sale",
     "view_own_sales",
-    "view_inventory",
+    "view_all_sales",
+    "give_discount",
+    "view_profit",
+
+    // purchases
+    "view_purchases",
   ],
 
-  [SHOP_ROLES.STOCKIST]: [
-    "manage_inventory",
-    "view_inventory",
+  Salesman: [
+    "create_sale",
+    "view_own_sales",
+    "give_discount", // sell below list price (still blocked below cost)
+  ],
+
+  Stockist: [
+    "view_purchases",
   ],
 };
 
-module.exports = {
-  GLOBAL_ROLES,
-  SHOP_ROLES,
-  SHOP_PERMISSIONS,
-};
+// Everything. Owners get all of it, including the dangerous ones.
+const OWNER_PERMISSIONS = [
+  "manage_employees",
+
+  // sales
+  "create_sale",
+  "view_own_sales",
+  "view_all_sales",
+  "give_discount",
+  "sell_below_cost", // owner only by default
+  "view_profit",
+
+  // purchases
+  "view_purchases",
+];
+
+module.exports = { GLOBAL_ROLES, SHOP_PERMISSIONS, OWNER_PERMISSIONS };

@@ -1,89 +1,86 @@
-const saleModel = require('../models/salesModel');
+// controllers/salesController.js
+//
+// Routes must run the shop-access middleware first (see routes example).
+// Controllers read permissions from req.shopAccess, which is built from the
+// database on each request, never from anything the client sends.
 
+const saleModel = require("../models/salesModel");
+const AppError = require("../utils/AppError.js");
+const { parseHistoryQuery } = require("../utils/historyQuery.js");
+const { getShopAccess } = require("../middleware/authorize");
+
+// POST /sales/bulk        requires: create_sale
 const processBulkSale = async (req, res) => {
   try {
-    const { items, paymentMethod, customerInfo } = req.body;
-    
-    // 🚨 UPGRADED: Grab shopCode and userId from the authenticated token
-    const shopCode = req.user?.shopCode;
-    const userId = req.user?.id || req.user?.userId; // Ensure we get the ID safely
-    
-    // Make sure they actually sent items
-    if (!items || items.length === 0) {
-      return res.status(400).json({ error: "Cart is empty." });
-    }
+    const access = getShopAccess(req);
+    const { items, paymentMethod, customerInfo } = req.body || {};
 
     const result = await saleModel.recordBulkSale({
-      items, 
-      paymentMethod, 
+      items,
+      paymentMethod,
       customerInfo,
-      shopCode,
-      userId // 🔥 NEW: Save WHO made this sale so we can filter history later!
+      shopCode: access.shopCode,
+      userId: access.userId,
+      canGiveDiscount: access.can("give_discount"),
+      canSellBelowCost: access.can("sell_below_cost"),
+      canViewProfit: access.can("view_profit"),
     });
 
-    res.status(201).json({ 
-      message: "Checkout successful", 
-      data: result 
+    return res.status(201).json({
+      message: "Checkout successful",
+      data: result,
     });
-
   } catch (error) {
-    if (error.message.includes("Insufficient stock") || error.message.includes("Insufficient batch stock")) {
-      return res.status(400).json({ error: error.message });
-    }
-    res.status(500).json({ error: "Failed to process bulk checkout" });
+    return AppError.respond(res, error, "Failed to process bulk checkout", "Bulk sale error");
   }
 };
 
-// todays  sales  
-const getTodayStats = async(req, res)=>{
-  try{
-    const shopCode = req.user?.shopCode;
-    const userId = req.user?.id || req.user?.userId;
+// GET /sales/today        requires: view_own_sales OR view_sales
+const getTodayStats = async (req, res) => {
+  try {
+    const access = getShopAccess(req);
 
-    // 🔥 SCOPING MAGIC: If this is a Salesman, lock the query to their ID
-    const scopeToUserId = req.shopRole === 'Salesman' ? userId : null;
+    // view_sales -> whole shop. Otherwise only this user's own sales.
+    const scopeToUserId = access.can("view_sales") ? null : access.userId;
 
-    // 🚨 NEW: Pass scopeToUserId into the model
-    const stats = await saleModel.getTodaySalesStats(shopCode, scopeToUserId);
-    
-    res.status(200).json({
+    const stats = await saleModel.getTodaySalesStats(access.shopCode, scopeToUserId);
+
+    return res.status(200).json({
       message: "Today's sales fetched successfully",
       data: {
         totalRevenue: parseFloat(stats.total_revenue || 0),
-        totalItemsSold: parseInt(stats.total_items_sold || 0),
-        totalProfit: parseFloat(stats.total_profit || 0) 
-      }
+        totalItemsSold: parseFloat(stats.total_items_sold || 0), // units sold
+        totalSales: parseInt(stats.total_lines || 0, 10), // number of sale lines
+        // Profit is hidden unless the role has view_profit
+        totalProfit: access.can("view_profit") ? parseFloat(stats.total_profit || 0) : null,
+      },
     });
-  } catch(error) {
-    console.error("dashboard sales fetch error:", error);
-    res.status(500).json({error: "failed to fetch dashboard sales stat"});
+  } catch (error) {
+    return AppError.respond(res, error, "Failed to fetch dashboard sales stat", "Today stats error");
   }
 };
 
-
-// Add this below getTodayStats
+// GET /sales/history      requires: view_own_sales OR view_sales
 const fetchSalesHistory = async (req, res) => {
   try {
-    const { filter, search, startDate, endDate } = req.query;
-    
-    const shopCode = req.user?.shopCode;
-    const userId = req.user?.id || req.user?.userId;
+    const access = getShopAccess(req);
+    const query = parseHistoryQuery(req.query);
 
-    // 🔥 SCOPING MAGIC: If this is a Salesman, lock the query to their ID
-    const scopeToUserId = req.shopRole === 'Salesman' ? userId : null;
+    const sales = await saleModel.getSalesHistory({
+      shopCode: access.shopCode,
+      scopeToUserId: access.can("view_sales") ? null : access.userId,
+      canViewProfit: access.can("view_profit"),
+      ...query,
+    });
 
-    // 🚨 NEW: Pass scopeToUserId as the final argument
-    const sales = await saleModel.getSalesHistory(shopCode, filter, search, startDate, endDate, scopeToUserId);
-    
-    res.status(200).json(sales);
+    return res.status(200).json(sales);
   } catch (error) {
-    console.error("Sales History Error:", error);
-    res.status(500).json({ error: "Failed to fetch sales history" });
+    return AppError.respond(res, error, "Failed to fetch sales history", "Sales history error");
   }
 };
 
-module.exports = { 
-  processBulkSale, 
+module.exports = {
+  processBulkSale,
   getTodayStats,
-  fetchSalesHistory 
+  fetchSalesHistory,
 };

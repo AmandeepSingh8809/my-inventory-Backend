@@ -1,207 +1,151 @@
-const pool = require("../config/db");
-const { GLOBAL_ROLES, SHOP_PERMISSIONS } = require("../config/permissions");
+// middleware/authorize.js
+//
+// Same exports and same call style as before:
+//   requireShopPermission('create_sale')
+//   requireAnyShopPermission(['view_sales', 'view_own_sales'])
+//   requireGlobalRole(['owner'])
+//
+// What is new: after the check passes, req.shopAccess is set, so controllers can
+// ask "what may THIS user do in THIS shop?" via getShopAccess(req).can('give_discount').
+// It is always built from the database (shops.owner_id + user_shops.role),
+// never from anything the client sends about permissions.
 
-// Requires the user to have ONE specific permission (e.g., 'manage_inventory')
+const pool = require("../config/db");
+const AppError = require("../utils/AppError");
+const { SHOP_PERMISSIONS } = require("../config/permissions");
+
+// ---------------------------------------------------------------------------
+// Resolve the active shop + the caller's access in it (once per request)
+// ---------------------------------------------------------------------------
+
+const resolveShopAccess = async (req) => {
+  if (req.shopAccess) return req.shopAccess;
+
+  const userId = req.user?.id || req.user?.userId;
+  if (!userId) throw new AppError("Unauthorized", 401);
+
+  const shopCode =
+  req.user?.shopCode ||
+  req.user?.shop_code ||
+  req.headers["x-shop-code"] ||
+  req.body?.shopCode ||
+  req.body?.shop_code ||
+  req.params?.shopCode ||
+  req.params?.shop_code;
+  
+  if (!shopCode) throw new AppError("No shop specified for this action.", 400);
+  if (typeof shopCode !== "string") throw new AppError("Invalid shop code.", 400);
+
+  const { rows } = await pool.query(
+    `
+    SELECT
+      s.id,
+      s.shop_code,
+      (s.owner_id = $1) AS is_owner,
+      us.role
+    FROM shops s
+    LEFT JOIN user_shops us
+      ON us.shop_id = s.id
+     AND us.user_id = $1
+    WHERE s.shop_code = $2
+      AND (s.owner_id = $1 OR us.user_id IS NOT NULL)
+    LIMIT 1
+    `,
+    [userId, shopCode.trim()]
+  );
+
+  if (rows.length === 0) {
+    throw new AppError("You do not have access to this shop.", 403);
+  }
+
+  const row = rows[0];
+  const isOwner = row.is_owner === true;
+  const role = isOwner ? "Owner" : row.role;
+
+  // Owners can do everything in their own shop.
+  // Everyone else gets exactly what their role has in SHOP_PERMISSIONS.
+  const granted = isOwner ? null : new Set(SHOP_PERMISSIONS[role] || []);
+
+  const access = Object.freeze({
+    userId,
+    shopId: row.id,
+    shopCode: row.shop_code,
+    role,
+    isOwner,
+    can: (permission) => isOwner || granted.has(permission),
+  });
+
+  req.shopAccess = access;
+
+  // Same fields the rest of your code already reads
+  req.shopRole = access.role;
+  req.shopCode = access.shopCode;
+  req.shopId = access.shopId;
+
+  return access;
+};
+
+const respondWithError = (res, error) => {
+  if (error && Number.isInteger(error.statusCode)) {
+    return res.status(error.statusCode).json({ error: error.message });
+  }
+  console.error("Shop authorization error:", error);
+  return res.status(500).json({ error: "Server error during authorization" });
+};
+
+// ---------------------------------------------------------------------------
+// Requires ONE specific permission (e.g. 'manage_inventory')
+// ---------------------------------------------------------------------------
+
 const requireShopPermission = (permission) => {
   return async (req, res, next) => {
     try {
-      const userId = req.user?.id;
+      const access = await resolveShopAccess(req);
 
-      if (!userId) {
-        return res.status(401).json({
-          error: "Unauthorized",
-        });
-      }
-
-      const shopCode =
-        req.user?.shopCode ||
-        req.headers["x-shop-code"] ||
-        req.body?.shopCode ||
-        req.params?.shopCode;
-
-      if (!shopCode) {
-        return res.status(400).json({
-          error: "No shop specified for this action.",
-        });
-      }
-
-      // ------------------------------------------------
-      // 1. CHECK IF USER OWNS THIS SHOP
-      // ------------------------------------------------
-
-      const ownerResult = await pool.query(
-        `
-        SELECT id
-        FROM shops
-        WHERE shop_code = $1
-          AND owner_id = $2
-        `,
-        [shopCode, userId]
-      );
-
-      if (ownerResult.rows.length > 0) {
-        req.shopRole = "Owner";
-        req.shopCode = shopCode;
-
-        return next();
-      }
-
-      // ------------------------------------------------
-      // 2. CHECK EMPLOYEE ACCESS
-      // ------------------------------------------------
-
-      const roleResult = await pool.query(
-        `
-        SELECT us.role
-        FROM user_shops us
-        JOIN shops s
-          ON us.shop_id = s.id
-        WHERE us.user_id = $1
-          AND s.shop_code = $2
-        `,
-        [userId, shopCode]
-      );
-
-      if (roleResult.rows.length === 0) {
-        return res.status(403).json({
-          error: "You do not have access to this shop.",
-        });
-      }
-
-      const shopRole = roleResult.rows[0].role;
-
-      const permissions =
-        SHOP_PERMISSIONS[shopRole] || [];
-
-      if (!permissions.includes(permission)) {
+      if (!access.can(permission)) {
         return res.status(403).json({
           error: `Access denied. Requires '${permission}' permission.`,
         });
       }
-
-      req.shopRole = shopRole;
-      req.shopCode = shopCode;
-
-      next();
-
     } catch (error) {
-      console.error("Shop authorization error:", error);
-
-      return res.status(500).json({
-        error: "Server error during authorization",
-      });
+      return respondWithError(res, error);
     }
+
+    return next();
   };
 };
 
-// Requires the user to have AT LEAST ONE of the listed permissions
-// (Useful for shared routes, like viewing sales where Managers see all, but Salesmen see their own)
+// ---------------------------------------------------------------------------
+// Requires AT LEAST ONE of the listed permissions
+// (e.g. Managers see all sales, Salesmen see their own)
+// ---------------------------------------------------------------------------
+
 const requireAnyShopPermission = (permissionsArray) => {
   return async (req, res, next) => {
     try {
-      const userId = req.user?.id;
+      const access = await resolveShopAccess(req);
 
-      if (!userId) {
-        return res.status(401).json({
-          error: "Unauthorized",
-        });
-      }
-
-      const shopCode =
-        req.user?.shopCode ||
-        req.headers["x-shop-code"] ||
-        req.body?.shopCode ||
-        req.params?.shopCode;
-
-      if (!shopCode) {
-        return res.status(400).json({
-          error: "No shop specified.",
-        });
-      }
-
-      // ------------------------------------------------
-      // OWNER CHECK
-      // ------------------------------------------------
-
-      const ownerResult = await pool.query(
-        `
-        SELECT id
-        FROM shops
-        WHERE shop_code = $1
-          AND owner_id = $2
-        `,
-        [shopCode, userId]
-      );
-
-      if (ownerResult.rows.length > 0) {
-        req.shopRole = "Owner";
-        req.shopCode = shopCode;
-
-        return next();
-      }
-
-      // ------------------------------------------------
-      // EMPLOYEE CHECK
-      // ------------------------------------------------
-
-      const roleResult = await pool.query(
-        `
-        SELECT us.role
-        FROM user_shops us
-        JOIN shops s
-          ON us.shop_id = s.id
-        WHERE us.user_id = $1
-          AND s.shop_code = $2
-        `,
-        [userId, shopCode]
-      );
-
-      if (roleResult.rows.length === 0) {
-        return res.status(403).json({
-          error: "You do not have access to this shop.",
-        });
-      }
-
-      const shopRole = roleResult.rows[0].role;
-
-      const permissions =
-        SHOP_PERMISSIONS[shopRole] || [];
-
-      const hasPermission = permissionsArray.some(
-        permission => permissions.includes(permission)
-      );
-
-      if (!hasPermission) {
+      if (!permissionsArray.some((permission) => access.can(permission))) {
         return res.status(403).json({
           error: "Access denied. Insufficient permissions.",
         });
       }
-
-      req.shopRole = shopRole;
-      req.shopCode = shopCode;
-
-      next();
-
     } catch (error) {
-      console.error("Shop authorization error:", error);
-
-      return res.status(500).json({
-        error: "Server error during authorization",
-      });
+      return respondWithError(res, error);
     }
+
+    return next();
   };
 };
-// Requires the user to have a specific GLOBAL role (e.g., 'owner' or 'admin')
+
+// ---------------------------------------------------------------------------
+// Requires a specific GLOBAL role (e.g. 'owner'), checked against the database
+// ---------------------------------------------------------------------------
+
 const requireGlobalRole = (allowedRolesArray) => {
   return async (req, res, next) => {
     try {
       const userId = req.user?.id || req.user?.userId;
-
-      console.log("\n========== GLOBAL ROLE DEBUG ==========");
-      console.log("REQ USER:", req.user);
-      console.log("USER ID:", userId);
-      console.log("JWT ROLE:", req.user?.role);
-      console.log("ALLOWED ROLES:", allowedRolesArray);
 
       if (!userId) {
         return res.status(401).json({
@@ -210,15 +154,9 @@ const requireGlobalRole = (allowedRolesArray) => {
       }
 
       const { rows } = await pool.query(
-        `
-        SELECT id, username, user_role
-        FROM users
-        WHERE id = $1
-        `,
+        `SELECT id, user_role FROM users WHERE id = $1`,
         [userId]
       );
-
-      console.log("DATABASE USER:", rows[0]);
 
       if (!rows || rows.length === 0) {
         return res.status(404).json({
@@ -226,34 +164,33 @@ const requireGlobalRole = (allowedRolesArray) => {
         });
       }
 
-      const globalRole = rows[0].user_role;
-
-      console.log("DATABASE ROLE:", globalRole);
-      console.log(
-        "ROLE MATCH:",
-        allowedRolesArray.includes(globalRole)
-      );
-
-      if (!allowedRolesArray.includes(globalRole)) {
-        console.log("❌ GLOBAL ROLE DENIED");
-
+      if (!allowedRolesArray.includes(rows[0].user_role)) {
         return res.status(403).json({
-          error:
-            "You do not have permission to perform this account-level action.",
+          error: "You do not have permission to perform this account-level action.",
         });
       }
-
-      console.log("✅ GLOBAL ROLE ALLOWED");
-      console.log("======================================\n");
-
-      next();
     } catch (error) {
       console.error("Global Authorization error:", error);
-
-      res.status(500).json({
+      return res.status(500).json({
         error: "Server error during authorization",
       });
     }
+
+    return next();
   };
 };
-module.exports = { requireShopPermission, requireAnyShopPermission ,requireGlobalRole};
+
+// Used inside controllers. Fails closed if a route forgot the middleware.
+const getShopAccess = (req) => {
+  if (!req.shopAccess) {
+    throw new AppError("Shop access was not resolved for this route.", 500);
+  }
+  return req.shopAccess;
+};
+
+module.exports = {
+  requireShopPermission,
+  requireAnyShopPermission,
+  requireGlobalRole,
+  getShopAccess,
+};

@@ -3,6 +3,7 @@ const express = require('express');
 const bodyParser = require('body-parser');
 const cors = require('cors'); 
 
+const publicSearchRoutes = require("./routes/publicSearchRoutes");
 const productRoutes = require("./routes/productRoutes");
 const salesRoutes = require("./routes/salesroutes");
 const purchaseRoutes = require("./routes/purchaseRoutes");
@@ -37,5 +38,8 @@ app.use('/', purchaseRoutes);
 app.use('/', financeRoutes);
 app.use('/', shopRoutes);
 app.use('/',employeeRoutes);
+
+
+app.use('/', publicSearchRoutes);
 // Export the app so server.js can use it!
 module.exports = app;
